@@ -231,7 +231,8 @@ def check_forcing(frame):
     return step
 
 
-def run_case(work, exe, name, forcing, site, opts=None, params=None, columns=DIAGNOSTICS, *, quiet=False):
+def run_case(work, exe, name, forcing, site, opts=None, params=None, columns=DIAGNOSTICS,
+             *, quiet=False, runs_dir=None):
     """Run the offline driver and read the requested diagnostics.
 
     Parameters
@@ -253,6 +254,10 @@ def run_case(work, exe, name, forcing, site, opts=None, params=None, columns=DIA
         Output fields to return. Defaults to `DIAGNOSTICS`.
     quiet : bool, optional
         Save the full run log without displaying progress or a summary.
+    runs_dir : str or Path, optional
+        Parent directory for named cases. The first run uses `runs_dir/name`.
+        If that path already exists, append a unique suffix. The default
+        creates a unique case directory under `work/runs` for every run.
 
     Returns
     -------
@@ -270,9 +275,17 @@ def run_case(work, exe, name, forcing, site, opts=None, params=None, columns=DIA
         raise ValueError("Check dt, forc_step and height above roof.")
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
         raise ValueError("Use letters, digits, hyphens and underscores in the run name.")
-    runs = Path(work) / "runs"
+    runs = Path(work) / "runs" if runs_dir is None else Path(runs_dir)
     runs.mkdir(parents=True, exist_ok=True)
-    case = Path(tempfile.mkdtemp(prefix=name + "-", dir=runs))
+    case = None
+    if runs_dir is not None:
+        case = runs / name
+        try:
+            case.mkdir()
+        except FileExistsError:
+            case = None
+    if case is None:
+        case = Path(tempfile.mkdtemp(prefix=name + "-", dir=runs))
     inputs, output = case / "input", case / "output"
     inputs.mkdir()
     output.mkdir()
