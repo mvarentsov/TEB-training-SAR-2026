@@ -130,6 +130,38 @@ def _capitole_archive_density(temperature, pressure):
     return pressure / (287.05 * temperature) + saturation_pressure / (461.52 * temperature)
 
 
+def _tower_files(folder):
+    folder = Path(folder)
+    code = folder.name
+    timeseries = folder / "timeseries"
+    files = (folder / f"{code}_sitedata_v1.csv",
+             timeseries / f"{code}_metforcing_v1.nc",
+             timeseries / f"{code}_clean_observations_v1.nc")
+    for path in files:
+        if not path.is_file():
+            raise FileNotFoundError(f"Extract this file from the Urban-PLUMBER v1 archive: {path}")
+    return files
+
+
+def tower_period(folder):
+    """Return UTC timestamps (run start, evaluation start, end) for a site directory.
+
+    Use all observation interval ends on the forcing grid and up to 14 days
+    of available forcing before the first observation interval for spin-up.
+    """
+    _, weather_file, obs_file = _tower_files(folder)
+    with xr.open_dataset(weather_file, engine="netcdf4") as ds:
+        forcing_time = pd.DatetimeIndex(ds.time.values)
+        step = pd.Timedelta(seconds=float(ds.attrs["timestep_interval_seconds"]))
+    with xr.open_dataset(obs_file, engine="netcdf4") as ds:
+        observed_ends = pd.DatetimeIndex(ds.time.values)
+    common_ends = forcing_time[1:].intersection(observed_ends)
+    if common_ends.empty:
+        raise ValueError("No complete observation intervals on the Urban-PLUMBER forcing grid.")
+    evaluation_start = common_ends[0] - step
+    return max(forcing_time[0], evaluation_start - pd.Timedelta(days=14)), evaluation_start, common_ends[-1]
+
+
 def tower_inputs(folder, start, end):
     """Prepare forcing and evaluation data for one Urban-PLUMBER tower.
 
@@ -141,7 +173,8 @@ def tower_inputs(folder, start, end):
         `timeseries/<SITE>_clean_observations_v1.nc`.
     start, end : str or pandas.Timestamp
         Inclusive UTC boundaries on the site's time grid, without a timezone
-        suffix. The forcing file must include one more interval after `end`.
+        suffix. At the archive end, use the last interval mean for the
+        final forcing node. Interior nodes use both adjacent intervals.
 
     Returns
     -------
@@ -149,7 +182,10 @@ def tower_inputs(folder, start, end):
         Ten `Forc_*` fields on UTC nodes. Temperature is in K, specific
         humidity in kg/kg, pressure in Pa, wind speed in m/s and incoming
         radiation in W/m². Wind direction is in degrees clockwise from north
-        (wind from). Rain and snow rates (kg m⁻² s⁻¹) apply to the following interval.
+        (wind from). The minimum wind speed is 0.1 m/s. Exact calm nodes
+        carry the previous nonzero wind direction, or the first available
+        direction for leading calms. A completely calm series uses 180°.
+        Rain and snow rates (kg m⁻² s⁻¹) apply to the following interval.
     obs : pandas.DataFrame
         Interval-end sensible (H_TOWN), latent (LE_TOWN) and net radiative
         (RN_TOWN) heat fluxes in W/m². Turbulent heat fluxes are positive
@@ -165,41 +201,44 @@ def tower_inputs(folder, start, end):
     """
     from forcing_utils import shortwave_parts, to_forcing_nodes
 
-    folder = Path(folder)
-    code = folder.name
-    timeseries = folder / "timeseries"
-    site_file = folder / f"{code}_sitedata_v1.csv"
-    weather_file = timeseries / f"{code}_metforcing_v1.nc"
-    obs_file = timeseries / f"{code}_clean_observations_v1.nc"
-    for path in (site_file, weather_file, obs_file):
-        if not path.is_file():
-            raise FileNotFoundError(f"Extract this file from the Urban-PLUMBER v1 archive: {path}")
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    code = Path(folder).name
+    site_file, weather_file, obs_file = _tower_files(folder)
     names = ["Tair", "Qair", "PSurf", "Rainf", "Snowf", "SWdown", "LWdown", "Wind_E", "Wind_N"]
     with xr.open_dataset(weather_file, engine="netcdf4") as ds:
         step = pd.Timedelta(seconds=float(ds.attrs["timestep_interval_seconds"]))
         site, namelist = site_namelist(site_file, ds.attrs["local_utc_offset_hours"])
-        raw = ds[names].sel(time=slice(pd.Timestamp(start), pd.Timestamp(end) + step))
+        at_archive_end = end == pd.Timestamp(ds.time.values[-1])
+        raw = ds[names].sel(time=slice(start, end + step))
         raw = raw.squeeze(drop=True).to_dataframe()
     direct, diffuse = shortwave_parts(raw.SWdown, raw.index - step / 2, site["lat"], site["lon"])
     means = pd.DataFrame(dict(Forc_TA=raw.Tair, Forc_QA=raw.Qair, Forc_PS=raw.PSurf,
                               Wind_E=raw.Wind_E, Wind_N=raw.Wind_N,
                               Forc_RAIN=raw.Rainf, Forc_SNOW=raw.Snowf, Forc_DIR_SW=direct,
                               Forc_SCA_SW=diffuse, Forc_LW=raw.LWdown))
+    if at_archive_end:
+        # Repeat the last interval so the terminal node takes its mean.
+        means = pd.concat([means, means.loc[[end]].shift(freq=step)])
     weather = to_forcing_nodes(None, means, start, end, step=step, interval_label="end")
     # Centre the measured wind components before deriving the wind-from bearing.
     u, v = weather.pop("Wind_E"), weather.pop("Wind_N")
-    weather["Forc_WIND"] = np.hypot(u, v)
-    weather["Forc_DIR"] = (180 + np.degrees(np.arctan2(u, v))) % 360
+    speed = np.hypot(u, v)
+    direction = (180 + np.degrees(np.arctan2(u, v))) % 360
+    calm = speed.eq(0)
+    if calm.any():
+        direction = direction.mask(calm).ffill().bfill().fillna(180.0)
+    # Wall exchange divides by canyon wind speed.
+    min_speed = 0.1  # m/s
+    below_min = speed.lt(min_speed)
+    if below_min.any():
+        warnings.warn(f"{code}: raised wind speed to {min_speed} m/s at {below_min.sum()} forcing nodes.",
+                      stacklevel=2)
+    weather["Forc_WIND"] = speed.clip(lower=min_speed)
+    weather["Forc_DIR"] = direction
     weather = weather[FIELDS]
     check_forcing(weather)
-    # urban_drag.F90 normalises wall exchange by canyon wind speed. Exact calm
-    # in this revision can divide by zero; preserve the measured forcing.
-    calm = weather.index[weather.Forc_WIND == 0]
-    if len(calm):
-        raise ValueError(f"Exact calm at {calm[0]} UTC ({len(calm)} zero-wind nodes). "
-                         "Choose a continuous period that avoids exact calm for this TEB revision.")
     with xr.open_dataset(obs_file, engine="netcdf4") as ds:
-        ds = ds.sel(time=slice(pd.Timestamp(start), pd.Timestamp(end))).squeeze(drop=True)
+        ds = ds.sel(time=slice(start, end)).squeeze(drop=True)
         obs = pd.DataFrame(index=pd.DatetimeIndex(ds.time.values, name="time"))
         for name in ("Qh", "Qle", "SWdown", "SWup", "LWdown", "LWup", "Qtau"):
             if name in ds and name + "_qc" in ds:
