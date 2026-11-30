@@ -147,13 +147,19 @@ def setup(work=None, repo=None, executable=None, *, ref=None):
     return work, exe
 
 
-def parameters(opts=None, params=None):
-    """Return a fresh f90nml.Namelist based on configs/lowrise.nml.
+def parameters(opts=None, params=None, *, template=None):
+    """Read the CAPITOUL parameter namelist from the checkout selected by `setup`.
 
     `opts` and `params` are optional mappings of overrides for `&tebopts`
-    and `&tebparams`, respectively. Omitted keys keep their template values.
+    and `&tebparams`, respectively. Pass a previous run's `params.nml` as
+    `template` (str or Path) to reuse its district. Return a fresh f90nml.Namelist.
     """
-    nml = f90nml.read(ROOT / "configs/lowrise.nml")
+    if template is None:
+        if _model_python_checkout is None:
+            raise RuntimeError("Run setup() first to select the TEB-MSU checkout.")
+        model_python, _ = _model_python_checkout
+        template = model_python.parent / "tests/CAPITOUL/namelist/namelist.nml"
+    nml = f90nml.read(template)
     nml["tebopts"].update(opts or {})
     nml["tebparams"].update(params or {})
     return nml
@@ -196,6 +202,7 @@ def run_case(work, exe, name, forcing, site, opts=None, params=None, columns=DIA
         the mean roof, and `utc` in whole hours (local standard time minus UTC).
     opts, params : mapping, optional
         Namelist overrides for `&tebopts` and `&tebparams`, respectively.
+        The forcing site's `utc` always sets `teb_utc_hour`.
     columns : sequence of str, optional
         Output fields to return. Defaults to `DIAGNOSTICS`.
     quiet : bool, optional
@@ -209,7 +216,8 @@ def run_case(work, exe, name, forcing, site, opts=None, params=None, columns=DIA
         `result.attrs["case"]`.
     """
     step = check_forcing(forcing)
-    nml = parameters(opts, {"teb_utc_hour": site["utc"], **(params or {})})
+    nml = parameters(opts, params)
+    nml["tebparams"]["teb_utc_hour"] = site["utc"]
     if step.total_seconds() % nml["tebopts"]["dt"] or site["height"] <= 0:
         raise ValueError("Check dt, forc_step and height above roof.")
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):

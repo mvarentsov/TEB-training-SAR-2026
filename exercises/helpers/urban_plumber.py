@@ -2,8 +2,8 @@
 
 `tower_inputs` reads the site CSV with pandas and the forcing and observation
 NetCDFs with xarray's netCDF4 engine. NumPy handles wind and radiation.
-TEB-MSU's `forcing_utils` aligns the time series. The course template supplies
-the starting namelist for the tower.
+TEB-MSU's `forcing_utils` aligns the time series. The stock CAPITOUL namelist
+from the checkout selected by `setup()` supplies the starting values.
 """
 
 from pathlib import Path
@@ -33,7 +33,7 @@ def _surface_albedos(midday, roof, aspect):
     roof_albedo, wall_albedo = float(scale * roof_ref), float(scale * wall_ref)
     if not (0 <= roof_albedo <= 1 and 0 <= wall_albedo <= 1):
         warnings.warn("The SURY estimate is outside physical albedo bounds. "
-                      "Keeping the three albedos from the course namelist.", stacklevel=2)
+                      "Keeping the three albedos from the CAPITOUL namelist.", stacklevel=2)
         return {}
     if not 0.5 <= scale <= 2:
         warnings.warn(f"SURY albedo scale {scale:.2f} is far from the Toulouse reference. "
@@ -60,7 +60,7 @@ def site_namelist(site_file, utc_offset):
         height), and `utc` in whole hours (local standard time minus UTC).
     namelist : f90nml.Namelist
         Complete `tebopts` and `tebparams` groups. Building use, thermal
-        properties and schedules come from the course template.
+        properties and schedules come from the TEB-MSU CAPITOUL namelist.
     """
     table = pd.read_csv(site_file, usecols=["parameter", "value"]).dropna(subset=["parameter"])
     meta = table.set_index(table["parameter"].str.strip(), verify_integrity=True)["value"]
@@ -106,7 +106,7 @@ def site_namelist(site_file, utc_offset):
         params["teb_fai"] = [wall_area / np.pi] * 8
     midday = float(meta.get("average_albedo_at_midday", np.nan))
     if np.isnan(midday):
-        warnings.warn(f"{site_file}: midday albedo is missing. Keeping the course albedos.", stacklevel=2)
+        warnings.warn(f"{site_file}: midday albedo is missing. Keeping the CAPITOUL albedos.", stacklevel=2)
     elif not 0 <= midday <= 1:
         raise ValueError(f"{site_file}: average_albedo_at_midday must be in [0, 1]")
     else:
@@ -120,7 +120,7 @@ def tower_inputs(folder, start, end):
     Parameters
     ----------
     folder : str or Path
-        Site directory (e.g. `MX-Escandon`) holding `<SITE>_sitedata_v1.csv`,
+        Site directory (e.g. `FR-Capitole`) holding `<SITE>_sitedata_v1.csv`,
         `timeseries/<SITE>_metforcing_v1.nc` and
         `timeseries/<SITE>_clean_observations_v1.nc`.
     start, end : str or pandas.Timestamp
