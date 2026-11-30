@@ -114,6 +114,22 @@ def site_namelist(site_file, utc_offset):
     return site, parameters(opts={"teb_lgarden": garden > 0}, params=params)
 
 
+def _capitole_archive_density(temperature, pressure):
+    """Reconstruct the air density used to encode FR-Capitole v1 Qtau."""
+    celsius = temperature - 273.15
+    water = celsius > 0
+    # The archive used Buck saturation pressure, with separate water and ice coefficients.
+    a = np.where(water, 611.21, 611.15)
+    b = np.where(water, 18.729, 23.036)
+    c = np.where(water, 257.87, 279.82)
+    d = np.where(water, 227.3, 333.7)
+    enhancement = 1 + np.where(water, 0.00072, 0.00022) + (pressure / 100) * (
+        np.where(water, 3.2e-6, 3.83e-6) + np.where(water, 5.9e-10, 6.4e-10) * celsius**2
+    )
+    saturation_pressure = a * np.exp((b - celsius / d) * celsius / (celsius + c)) * enhancement
+    return pressure / (287.05 * temperature) + saturation_pressure / (461.52 * temperature)
+
+
 def tower_inputs(folder, start, end):
     """Prepare forcing and evaluation data for one Urban-PLUMBER tower.
 
@@ -135,10 +151,11 @@ def tower_inputs(folder, start, end):
         radiation in W/m². Wind direction is in degrees clockwise from north
         (wind from). Rain and snow rates (kg m⁻² s⁻¹) apply to the following interval.
     obs : pandas.DataFrame
-        Interval-end means in W/m². Sensible (H_TOWN) and latent (LE_TOWN)
-        heat fluxes are positive upward, and net radiation (RN_TOWN) is
-        positive downward. Only measurements with QC flag 0 are
-        used. Missing fluxes or radiation components yield NaN for that flux.
+        Interval-end sensible (H_TOWN), latent (LE_TOWN) and net radiative
+        (RN_TOWN) heat fluxes in W/m². Turbulent heat fluxes are positive
+        upward and net radiation is positive downward. USTAR_TOWN is
+        friction velocity in m/s, derived from Qtau and air density. Only
+        measurements with QC flag 0 are used. Missing observations yield NaN.
     site : dict
         Tower location and forcing reference (`lat`, `lon`, `height`, `utc`),
         as returned by `site_namelist`.
@@ -184,11 +201,25 @@ def tower_inputs(folder, start, end):
     with xr.open_dataset(obs_file, engine="netcdf4") as ds:
         ds = ds.sel(time=slice(pd.Timestamp(start), pd.Timestamp(end))).squeeze(drop=True)
         obs = pd.DataFrame(index=pd.DatetimeIndex(ds.time.values, name="time"))
-        for name in ("Qh", "Qle", "SWdown", "SWup", "LWdown", "LWup"):
+        for name in ("Qh", "Qle", "SWdown", "SWup", "LWdown", "LWup", "Qtau"):
             if name in ds and name + "_qc" in ds:
                 obs[name] = ds[name].where(ds[name + "_qc"] == 0).to_series()
             else:
                 obs[name] = np.nan
     obs["RN_TOWN"] = obs.SWdown - obs.SWup + obs.LWdown - obs.LWup
+    stress = obs.pop("Qtau")
+    stress = stress.where(stress >= 0)
+    air = raw.reindex(obs.index)
+    if code == "FR-Capitole":
+        density = _capitole_archive_density(air.Tair, air.PSurf)
+    else:
+        gas_constant = 287.05 * (1 - air.Qair) + 461.52 * air.Qair
+        density = air.PSurf / (gas_constant * air.Tair)
+    # The two supplied v1 sites encoded Qtau as u*² / density. Other sites
+    # use the documented stress units unless their processing says otherwise.
+    if code in ("FR-Capitole", "MX-Escandon"):
+        obs["USTAR_TOWN"] = np.sqrt(stress * density)
+    else:
+        obs["USTAR_TOWN"] = np.sqrt(stress / density)
     obs = obs.rename(columns={"Qh": "H_TOWN", "Qle": "LE_TOWN"})
-    return weather, obs[["H_TOWN", "LE_TOWN", "RN_TOWN"]], site, namelist
+    return weather, obs[["H_TOWN", "LE_TOWN", "RN_TOWN", "USTAR_TOWN"]], site, namelist
