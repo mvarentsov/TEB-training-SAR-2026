@@ -1,5 +1,6 @@
 """Build and run the same offline host locally and in Colab."""
 
+from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
 import re
@@ -7,10 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
-import f90nml
-import numpy as np
-import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/mkolennikova/TEB-MSU.git"
@@ -83,15 +80,57 @@ def _use_model_python(repo, revision):
     _model_python_checkout = checkout
 
 
-def setup(work=None, repo=None, executable=None, *, ref=None):
-    """Prepare TEB-MSU and return (work directory, executable) as Paths.
+def _install_dependencies():
+    """Check the course requirements before importing the modelling libraries."""
+    from install_utils import import_extrernal_modules
+
+    try:
+        from packaging.requirements import Requirement
+    except ImportError:
+        import_extrernal_modules(["packaging"])
+        from packaging.requirements import Requirement
+
+    manifest = ROOT / "requirements.txt"
+    requirements = [Requirement(line) for line in manifest.read_text().splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")]
+    incompatible = []
+    for package in requirements:
+        try:
+            installed = version(package.name)
+        except PackageNotFoundError:
+            continue  # install_utils installs absent modules below.
+        if installed not in package.specifier:
+            incompatible.append(package.name)
+    if incompatible:
+        # install_utils only detects absent modules. Repair out-of-range versions first.
+        loaded = [name for name in incompatible if name in sys.modules]
+        subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(manifest)], check=True)
+        if loaded:
+            raise RuntimeError(f"Updated packages already loaded in this kernel: {', '.join(loaded)}. "
+                               "Restart the kernel and run the setup cell again.")
+
+    # Upstream installs missing modules by name. Apply the course bounds to those pip calls.
+    previous = os.environ.get("PIP_CONSTRAINT")
+    os.environ["PIP_CONSTRAINT"] = "\n".join(filter(None, (previous, manifest.as_uri())))
+    try:
+        import_extrernal_modules([package.name for package in requirements])
+    finally:
+        if previous is None:
+            os.environ.pop("PIP_CONSTRAINT", None)
+        else:
+            os.environ["PIP_CONSTRAINT"] = previous
+
+
+def setup(work=None, repo=None, executable=None, *, ref=None, build=True):
+    """Prepare TEB-MSU and Python dependencies and return (work directory, executable).
 
     `work` is the build and run directory (defaults to TEB_SCHOOL_WORK or the
     notebook's local/Colab workspace). `ref` defaults to TEB_MODEL_REF, or
     the latest published `main` if unset. Use a full SHA or a tag for a fixed
     revision. `repo` or TEB_MODEL_ROOT uses an existing checkout as-is, with
     a revision check when `ref` is set. `executable` or TEB_EXE selects a
-    prebuilt driver. Otherwise build the selected revision.
+    prebuilt driver. Otherwise build the selected revision. Set `build=False`
+    to prepare only the Python environment and return (work directory, None).
     """
     default_work = Path("/content/teb-work") if "google.colab" in sys.modules else ROOT / "work"
     work = Path(work or os.environ.get("TEB_SCHOOL_WORK", default_work)).resolve()
@@ -113,6 +152,11 @@ def setup(work=None, repo=None, executable=None, *, ref=None):
         raise FileNotFoundError(f"TEB_MODEL_ROOT: {repo}/src_dev/Makefile")
     if work == repo or repo in work.parents:
         raise ValueError("Place the build and model runs outside the model checkout.")
+    _use_model_python(repo, head)
+    print(f"TEB-MSU revision {head}")
+    _install_dependencies()
+    if not build:
+        return work, None
     executable = executable or os.environ.get("TEB_EXE")
     if executable:
         exe = Path(executable).resolve()
@@ -125,15 +169,15 @@ def setup(work=None, repo=None, executable=None, *, ref=None):
         make = shutil.which("make", path=env["PATH"])
         if make is None:
             raise FileNotFoundError("GNU Make was not found in the configured toolchain PATH.")
-        build = work / f"build-{head[:12]}"
-        build.mkdir(exist_ok=True)
-        exe = build / "bin/TEB_offline_dev.exe"
+        build_dir = work / f"build-{head[:12]}"
+        build_dir.mkdir(exist_ok=True)
+        exe = build_dir / "bin/TEB_offline_dev.exe"
         cmd = [str(Path(make).resolve()), "-j4", "offline", "FC=gfortran", "LD=gfortran",
-               f"BUILD_ROOT={build.as_posix()}"]
+               f"BUILD_ROOT={build_dir.as_posix()}"]
         if os.name == "nt":
             shell = Path(os.environ.get("MSYS2_ROOT", "C:/msys64")) / "usr/bin/sh.exe"
             cmd.append(f"SHELL={shell.as_posix()}")
-        log = build / "make.log"
+        log = build_dir / "make.log"
         with log.open("w", encoding="utf8") as stream:
             proc = subprocess.run(cmd, cwd=repo / "src_dev", env=env,
                                   stdout=stream, stderr=subprocess.STDOUT)
@@ -142,8 +186,6 @@ def setup(work=None, repo=None, executable=None, *, ref=None):
             raise RuntimeError(f"Build failed: {log}")
     if not exe.is_file():
         raise FileNotFoundError(exe)
-    _use_model_python(repo, head)
-    print(f"TEB-MSU revision {head}")
     return work, exe
 
 
@@ -154,6 +196,8 @@ def parameters(opts=None, params=None, *, template=None):
     and `&tebparams`, respectively. Pass a previous run's `params.nml` as
     `template` (str or Path) to reuse its district. Return a fresh f90nml.Namelist.
     """
+    import f90nml
+
     if template is None:
         if _model_python_checkout is None:
             raise RuntimeError("Run setup() first to select the TEB-MSU checkout.")
@@ -171,6 +215,8 @@ def check_forcing(frame):
     The index must contain at least two regularly spaced, increasing UTC nodes
     without a timezone suffix. Return the node spacing as a pandas Timedelta.
     """
+    import pandas as pd
+
     idx = frame.index
     if not isinstance(idx, pd.DatetimeIndex) or idx.tz is not None or len(idx) < 2:
         raise ValueError("Expected at least two UTC timestamps without a timezone suffix.")
@@ -215,6 +261,8 @@ def run_case(work, exe, name, forcing, site, opts=None, params=None, columns=DIA
         directory containing both namelists, forcing and output is in
         `result.attrs["case"]`.
     """
+    import numpy as np
+
     step = check_forcing(forcing)
     nml = parameters(opts, params)
     nml["tebparams"]["teb_utc_hour"] = site["utc"]

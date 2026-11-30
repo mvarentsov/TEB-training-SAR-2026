@@ -16,14 +16,16 @@ For Exercise 3b in another city, open [Download CMIP6 weather for your city](exe
 
 ## Run the notebooks
 
-**Google Colab.** Unpack the whole course folder at `/content/TEB-training-SAR-2026/` or place it in Google Drive at `MyDrive/TEB-training-SAR-2026/`. Open a notebook from `exercises/` in Colab, select a CPU runtime and run the cells in order. The first code cell looks for the course in the runtime, then mounts Drive if needed and installs the dependencies. The modelling notebooks also build TEB-MSU during setup. Copy tables or figures you want to keep from `/content/teb-work/` to Drive before the session ends.
+**Google Colab.** Open any notebook above and click **Open In Colab** at the top. Select a CPU runtime and run the cells in order. In a fresh runtime the first code cell downloads the public course repository, including the example datasets. It also recognises a course folder already at `/content/TEB-training-SAR-2026/` or on a mounted Drive at `MyDrive/TEB-training-SAR-2026/`. Save results from `/content/teb-work/` to Drive before the session ends.
 
-**Local Jupyter.** Install Python 3.10+, Git, GNU Fortran, GNU Make and a POSIX shell. On Windows the build uses MSYS2 UCRT64 at `C:/msys64` (or set `MSYS2_ROOT`). Use a course path without spaces. From the course folder run
+**Local Jupyter.** Install Python 3.10+ and Git. For the modelling notebooks, install GNU Fortran, GNU Make and a POSIX shell. On Windows the build uses MSYS2 UCRT64 at `C:/msys64` (or set `MSYS2_ROOT`). Use a course path without spaces. From the course folder run
 
 ```sh
-python -m pip install -r requirements.txt jupyterlab ipykernel
+python -m pip install jupyterlab ipykernel
 python -m jupyter lab exercises
 ```
+
+In both environments the setup cell checks the [course requirements](requirements.txt) and uses [TEB-MSU’s Python installer](https://github.com/mkolennikova/TEB-MSU/blob/main/python/install_utils.py) to prepare the active kernel before the notebook imports its scientific libraries. If setup updates a package that the kernel has already imported, restart the kernel and rerun the first code cell. The five modelling notebooks then prepare the executable. The optional CMIP6 downloader runs with Python alone.
 
 By default, each modelling exercise checks [TEB-MSU `main`](https://github.com/mkolennikova/TEB-MSU/tree/main) for the latest published commit whenever you run the setup cell. Setup downloads updates if needed and prints the commit SHA. Save that SHA with your results. To repeat the run with the same model code, set `TEB_MODEL_REF` to the full SHA before running setup. You can also select a tag.
 
