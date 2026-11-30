@@ -7,7 +7,7 @@ Four hands-on exercises for the South African land-surface modelling school. Exe
 | Notebook | What you will do |
 | --- | --- |
 | [1. Getting started with TEB-MSU](exercises/Ex01_Getting_started.ipynb) | Describe a district, set its namelist parameters and test three changes. Request ERA5 weather for your own district from CDS or use a supplied city NetCDF. |
-| [2. Model evaluation](exercises/Ex02_Model_evaluation.ipynb) | Compare two canyon wind schemes with measured sensible and latent heat fluxes at the CAPITOUL tower in Toulouse over a common period. |
+| [2. Model evaluation](exercises/Ex02_Model_evaluation.ipynb) | Evaluate sensible and latent heat fluxes against the CAPITOUL tower observations in Toulouse and test a change to the model physics. |
 | [3a. Buildings and historical climate](exercises/Ex03a_Buildings_and_historical_climate.ipynb) | Estimate how a fixed building responds to five years or 44 years of historical weather. |
 | [3b. Buildings and future climate](exercises/Ex03b_Buildings_and_future_climate.ipynb) | Compare SSP1-2.6 and SSP5-8.5 with three-hourly weather. For an independent extension, prepare daily NetCDF forcing and compare model temperatures at 00 UTC. |
 | [4. Adaptation](exercises/Ex04_Adaptation.ipynb) | Test adaptations against annual energy use, mean radiant temperature and UTCI in the street, in sun and in shade. |
